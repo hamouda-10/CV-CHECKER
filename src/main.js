@@ -6,7 +6,6 @@ import { parseCV } from './engine/parse.js';
 import { analyze } from './engine/score.js';
 import { strengthen } from './engine/strengthen.js';
 import { ROLES, detectRole, compareRole } from './engine/roles.js';
-import { getKey, setKey, clearKey, maskKey, aiRewrite } from './engine/gemini.js';
 import { mountTemplates } from './templates-view.js';
 
 const HISTORY_KEY = 'cv_history_v1';
@@ -19,7 +18,6 @@ app.innerHTML = `
       <button class="btn ghost" data-tab="analyze">تحليل</button>
       <button class="btn ghost" data-tab="templates">القوالب</button>
       <button class="btn ghost" data-tab="history">السجل <span class="pill" id="histCount">0</span></button>
-      <button class="btn ghost" data-tab="settings">الإعدادات</button>
     </nav>
   </header>
   <main>
@@ -52,9 +50,8 @@ app.innerHTML = `
     </section>
     <section id="view-templates" hidden></section>
     <section id="view-history" hidden></section>
-    <section id="view-settings" hidden></section>
   </main>
-  <footer class="foot">كل التحليل يتم داخل متصفحك. لا يُرفع ملفك إلى أي خادم.</footer>
+  <footer class="foot">كل التحليل يتم داخل متصفحك. لا يُرسل ملفك ولا نص سيرتك ولا أي شيء تكتبه أو تلصقه إلى أي خادم، ولا يوجد في هذه الأداة أي ذكاء اصطناعي ولا أي مفتاح ولا أي اتصال خارجي ببياناتك.</footer>
 `;
 
 const fileInput = document.getElementById('file');
@@ -64,16 +61,13 @@ const results = document.getElementById('results');
 const historyView = document.getElementById('view-history');
 let currentFile = null;
 
-const settingsView = document.getElementById('view-settings');
 
 document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => {
     const tab = b.dataset.tab;
     document.getElementById('view-analyze').hidden = tab !== 'analyze';
     historyView.hidden = tab !== 'history';
-    settingsView.hidden = tab !== 'settings';
     const tplView = document.getElementById('view-templates');
     tplView.hidden = tab !== 'templates';
-    if (tab === 'settings') renderSettings();
     if (tab === 'templates' && !tplView.dataset.mounted) {
         mountTemplates(tplView);
         tplView.dataset.mounted = '1';
@@ -217,9 +211,6 @@ function render(report, warnings, text) {
             </div>
           </div>
           <p class="muted st-hint">كل نقطة ضعيفة تحتها صياغة مقترحة. اكتب نتيجتك الرقمية في الفراغ فتُدمج في الجملة فورًا، ثم انسخها إلى سيرتك.</p>
-          ${getKey()
-            ? `<div class="ai-row"><button class="btn primary" id="ai-rewrite">أعد الصياغة بالذكاء الاصطناعي</button><span class="muted" id="ai-status">يستخدم مفتاحك المحفوظ في هذا المتصفح.</span></div>`
-            : `<p class="muted ai-hint">إعادة الصياغة بالذكاء الاصطناعي اختيارية: أضف مفتاح Gemini من <b>الإعدادات</b>. كل ما في هذه الصفحة يعمل بدونه.</p>`}
           ${st.needsWork.map((l, i) => `
             <div class="st-card">
               <div class="st-flags">${l.flags.map(f => `<span class="st-flag ${f.type}">${f.text}</span>`).join('')}</div>
@@ -264,7 +255,6 @@ function render(report, warnings, text) {
         });
     });
     const applied = new Set();
-    const aiMap = new Map();
     let addMissingKeywords = false;
 
     function improvedContent() {
@@ -274,7 +264,7 @@ function render(report, warnings, text) {
             if (!applied.has(i)) return;
             const inp = results.querySelector(`[data-result="${i}"]`);
             const v = inp ? inp.value.trim() : '';
-            map.set(l.original.trim(), aiMap.get(i) || ((v ? `${l.base}، ${v}` : l.base) + '.'));
+            map.set(l.original.trim(), (v ? `${l.base}، ${v}` : l.base) + '.');
         });
         clone.experience = (clone.experience || []).map(e => ({ ...e, bullets: (e.bullets || []).map(b => map.get(String(b).trim()) || b) }));
         let improvedText = text;
@@ -328,79 +318,9 @@ function render(report, warnings, text) {
         inp.addEventListener('input', () => { if (applied.size) renderBA(); });
     });
 
-    const aiBtn = results.querySelector('#ai-rewrite');
-    if (aiBtn) {
-        aiBtn.addEventListener('click', async () => {
-            const status = results.querySelector('#ai-status');
-            aiBtn.disabled = true;
-            status.textContent = 'جارٍ الاتصال بـ Gemini…';
-            try {
-                const map = await aiRewrite(st.needsWork, getKey(), document.getElementById('jd')?.value || '');
-                map.forEach((text, i) => {
-                    aiMap.set(i, text.endsWith('.') ? text : text + '.');
-                    const el = results.querySelector(`[data-final="${i}"]`);
-                    if (!el) return;
-                    el.textContent = aiMap.get(i);
-                    el.classList.remove('pending');
-                    const card = el.closest('.st-card');
-                    if (card && !card.querySelector('.st-ai-badge')) {
-                        const badge = document.createElement('span');
-                        badge.className = 'st-ai-badge';
-                        badge.textContent = 'صياغة AI';
-                        card.querySelector('.st-flags')?.appendChild(badge);
-                    }
-                });
-                status.textContent = `أعاد Gemini صياغة ${map.size} نقطة. راجعها قبل النسخ.`;
-                renderBA();
-            } catch (e) {
-                status.textContent = e.message || 'تعذّر الاتصال بـ Gemini. الصياغة بالقواعد تعمل كما هي.';
-            } finally {
-                aiBtn.disabled = false;
-            }
-        });
-    }
-
     renderRoleLib();
     renderBA();
     document.getElementById('print')?.addEventListener('click', () => window.print());
-}
-
-function renderSettings() {
-    const key = getKey();
-    settingsView.innerHTML = `
-      <div class="set-wrap">
-        <h2>الإعدادات</h2>
-        <div class="set-card">
-          <h3>مفتاح Gemini <span class="set-opt">اختياري</span></h3>
-          <p class="muted">المفتاح يضيف إعادة صياغة بالذكاء الاصطناعي لنقاط خبرتك. كل شيء آخر يعمل بدونه تمامًا.</p>
-          <div class="set-row">
-            <input type="password" id="gem-key" placeholder="الصق المفتاح هنا (AIza…)" autocomplete="off" spellcheck="false">
-            <button class="btn primary" id="gem-save">حفظ في هذا المتصفح</button>
-            <button class="btn" id="gem-del">حذف المفتاح</button>
-          </div>
-          <p id="gem-status" class="set-status ${key ? 'on' : ''}">${key ? `مفتاح محفوظ: ${maskKey(key)} — يُستخدم من هذا المتصفح فقط.` : 'لا يوجد مفتاح محفوظ. الموقع يعمل بالكامل بدونه.'}</p>
-          <ul class="set-list">
-            <li><b>ما يفعله:</b> عند وجوده يظهر زر «أعد الصياغة بالذكاء الاصطناعي» في قسم تقوية النقاط، فيرسل نقاط خبرتك إلى Gemini ويعيدها بصياغة أقوى.</li>
-            <li><b>بدون مفتاح:</b> التحليل والدرجات ومكتبة الكلمات والقوالب وإعادة الصياغة بالقواعد — كلها تعمل، بلا إنترنت وبلا تكلفة.</li>
-            <li><b>أين يُحفظ:</b> في هذا المتصفح فقط (localStorage). لا يُرسل إلى أي خادم لنا، ولا يُكتب في الكود ولا في المستودع.</li>
-            <li><b>ما يُرسل:</b> عند ضغط زر الذكاء الاصطناعي فقط تُرسل نقاط خبرتك إلى Google. بقية التحليل تظل داخل متصفحك.</li>
-            <li><b>تنبيه:</b> أي شخص يستخدم جهازك يمكنه رؤية المفتاح. احذفه إذا كنت على جهاز مشترك.</li>
-            <li><b>من أين تجيبه:</b> من Google AI Studio، مجاني — <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a></li>
-          </ul>
-        </div>
-      </div>`;
-    settingsView.querySelector('#gem-save').addEventListener('click', () => {
-        const v = settingsView.querySelector('#gem-key').value.trim();
-        if (!v) { settingsView.querySelector('#gem-status').textContent = 'اكتب المفتاح أولًا، أو اضغط حذف.'; return; }
-        setKey(v);
-        renderSettings();
-        if (lastReport) render(lastReport, [], lastText);
-    });
-    settingsView.querySelector('#gem-del').addEventListener('click', () => {
-        clearKey();
-        renderSettings();
-        if (lastReport) render(lastReport, [], lastText);
-    });
 }
 
 function getHistory() {
